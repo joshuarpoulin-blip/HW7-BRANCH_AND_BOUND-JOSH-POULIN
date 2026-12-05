@@ -1,0 +1,450 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Branch-and-Bound Explorer</title>
+<style>
+:root{--bg:#f5f6f8;--card:#fff;--ink:#1d2733;--mute:#5d6b7a;--line:#dde2e8;--accent:#2557c7;
+--open:#eef0f3;--branch:#e3ecff;--int:#dcf3e3;--bound:#fdeccb;--inf:#fbdcdc}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,-apple-system,Segoe UI,sans-serif}
+header,main{max-width:1200px;margin:0 auto;padding:16px}
+h1{margin:8px 0 0;font-size:1.7rem}h2{font-size:1.1rem;margin:0 0 10px}h3{font-size:.95rem;margin:14px 0 6px}
+p{margin:6px 0}.mute{color:var(--mute)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px;margin-bottom:16px;min-width:0}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:16px}.two>.card{margin:0}.two{margin-bottom:16px}
+@media(max-width:850px){.two{grid-template-columns:1fr}}
+.math{font-family:Cambria,Georgia,serif;font-size:1.15rem;line-height:2}
+input[type=number]{width:64px;padding:4px;border:1px solid var(--line);border-radius:5px;font:inherit}
+button,select{font:inherit;padding:7px 12px;border-radius:6px;border:1px solid #bcc5d0;background:#fff;color:var(--ink);cursor:pointer}
+button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+button:disabled{opacity:.45;cursor:default}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:8px 0}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin:10px 0}
+.stat{border:1px solid var(--line);border-radius:8px;padding:8px 10px}.stat b{display:block;font-size:1.2rem}
+#message{background:#f0f4ff;border-left:4px solid var(--accent);padding:10px 12px;border-radius:4px;min-height:48px}
+.scroll{overflow:auto;max-width:100%}
+#tree{display:block;margin:0 auto}
+.node{cursor:pointer}.node rect{stroke:#7b8797;stroke-width:1.2}
+.node.sel rect{stroke:var(--accent);stroke-width:3.5}
+.node.best rect{stroke:#157a38;stroke-width:3.5}
+.node text{font-size:12px;text-anchor:middle;fill:var(--ink)}
+.node:focus{outline:none}.node:focus rect{stroke:var(--accent);stroke-width:3.5}
+.edge{stroke:#9aa5b3;fill:none}.elabel{font-size:12px;text-anchor:middle;fill:var(--ink);paint-order:stroke;stroke:#fff;stroke-width:4px}
+.legend span{display:inline-block;border:1px solid #7b8797;border-radius:4px;padding:1px 8px;margin:0 4px 4px 0;font-size:.82rem}
+table{border-collapse:collapse;width:100%;font-size:.9rem}th,td{border-bottom:1px solid var(--line);padding:4px 8px;text-align:left}
+tr.hl{background:var(--int);font-weight:600}tbody.click tr{cursor:pointer}
+#graph{width:100%;max-width:460px;display:block;margin:0 auto}
+#results.done{border:2px solid #157a38;background:#f1fbf4}
+.error{color:#a31d1d}
+</style>
+</head>
+<body>
+<header>
+  <h1>Branch-and-Bound Explorer</h1>
+  <p class="mute">Solve a two-variable integer program one node at a time. Click any node in the tree to inspect it.</p>
+</header>
+<main>
+  <div class="two">
+    <section class="card">
+      <h2>1. Problem formulation</h2>
+      <div class="math" id="formulation"></div>
+      <details>
+        <summary>Edit the problem</summary>
+        <div class="row">max z = <input type="number" id="c1" value="8" aria-label="c1"> x₁ + <input type="number" id="c2" value="11" aria-label="c2"> x₂</div>
+        <div class="row"><input type="number" id="a11" value="5" aria-label="a11"> x₁ + <input type="number" id="a12" value="7" aria-label="a12"> x₂ ≤ <input type="number" id="b1" value="40" aria-label="b1"></div>
+        <div class="row"><input type="number" id="a21" value="4" aria-label="a21"> x₁ + <input type="number" id="a22" value="2" aria-label="a22"> x₂ ≤ <input type="number" id="b2" value="24" aria-label="b2"></div>
+        <div class="row"><button id="apply">Apply</button><button id="restore">Restore assignment problem</button></div>
+        <p class="error" id="error" role="alert"></p>
+      </details>
+    </section>
+    <section class="card">
+      <h2>2. LP relaxation (integrality dropped)</h2>
+      <div id="relax"></div>
+    </section>
+  </div>
+
+  <section class="card">
+    <h2>3. Run Branch-and-Bound</h2>
+    <div class="row">
+      <label>Node selection <select id="strategy">
+        <option value="best">Best bound first</option>
+        <option value="dfs">Depth first</option>
+        <option value="bfs">Breadth first</option></select></label>
+      <label>Branching variable <select id="rule">
+        <option value="frac">Most fractional</option>
+        <option value="x1">x₁ first</option>
+        <option value="x2">x₂ first</option></select></label>
+      <label id="floorLabel"><input type="checkbox" id="floor"> Round bounds down (integer objective)</label>
+    </div>
+    <div class="row">
+      <button id="reset">Reset</button>
+      <button id="back">◀ Back</button>
+      <button id="step" class="primary">Step ▶</button>
+      <button id="play">Auto-play</button>
+      <button id="end">Run to end</button>
+      <span class="mute" id="counter"></span>
+    </div>
+    <div id="message" aria-live="polite"></div>
+    <div class="stats" id="stats"></div>
+  </section>
+
+  <section class="card">
+    <h2>4. Search tree</h2>
+    <div class="legend">
+      <span style="background:var(--open)">Open (not solved)</span>
+      <span style="background:var(--branch)">Branched</span>
+      <span style="background:var(--int)">Integer solution</span>
+      <span style="background:var(--bound)">Pruned by bound</span>
+      <span style="background:var(--inf)">Pruned: infeasible</span>
+    </div>
+    <div class="scroll" id="treeBox"><svg id="tree" role="group" aria-label="Search tree"></svg></div>
+  </section>
+
+  <div class="two">
+    <section class="card">
+      <h2>Node inspector</h2>
+      <div id="inspector"></div>
+    </section>
+    <section class="card">
+      <h2>Feasible region of the selected node</h2>
+      <svg id="graph" viewBox="0 0 460 420" role="img" aria-label="Feasible region graph"></svg>
+      <p class="mute">Shaded: LP region. Dots: integer points. Dashed: objective line through the LP optimum. Grey outline: original region.</p>
+    </section>
+  </div>
+
+  <section class="card" id="results">
+    <h2>5. Final results</h2>
+    <div id="final"></div>
+  </section>
+
+  <section class="card">
+    <h2>Exploration log</h2>
+    <div class="scroll"><table><thead><tr><th>Step</th><th>Node</th><th>x₁</th><th>x₂</th><th>z</th><th>Outcome</th></tr></thead><tbody class="click" id="log"></tbody></table></div>
+  </section>
+
+  <section class="card">
+    <h2>How the algorithm works</h2>
+    <ol>
+      <li><b>Select</b> an open node and solve its LP relaxation.</li>
+      <li><b>Prune</b> it if the LP is infeasible, or if its bound cannot beat the best integer solution found so far (the incumbent).</li>
+      <li>If the LP solution is <b>integer</b>, it becomes the new incumbent.</li>
+      <li>Otherwise <b>branch</b> on a fractional variable xᵢ = v, creating xᵢ ≤ ⌊v⌋ and xᵢ ≥ ⌈v⌉.</li>
+      <li>Repeat until no open nodes remain. The incumbent is then optimal.</li>
+    </ol>
+    <p class="mute">The LP solver checks every intersection of two boundary lines and keeps the best feasible one. This is exact for bounded two-variable problems (up to floating-point tolerance).</p>
+  </section>
+</main>
+
+<script id="core">
+const EPS = 1e-7;
+
+/* ---------- LP solver (two variables, vertex enumeration) ---------- */
+function halfPlanes(p, bounds) {
+  const list = p.cons.map((c, i) => ({ a: c.a, b: c.b, label: 'Constraint ' + (i + 1) }));
+  [0, 1].forEach(j => {
+    const unit = j === 0 ? [1, 0] : [0, 1];
+    list.push({ a: unit.map(v => -v), b: -bounds.lo[j], label: `x${'₁₂'[j]} ≥ ${bounds.lo[j]}` });
+    if (bounds.hi[j] !== Infinity) list.push({ a: unit, b: bounds.hi[j], label: `x${'₁₂'[j]} ≤ ${bounds.hi[j]}` });
+  });
+  return list;
+}
+
+function solveLP(p, bounds) {
+  const h = halfPlanes(p, bounds), verts = [];
+  for (let i = 0; i < h.length; i++) for (let k = i + 1; k < h.length; k++) {
+    const A = h[i], B = h[k], det = A.a[0] * B.a[1] - A.a[1] * B.a[0];
+    if (Math.abs(det) < 1e-12) continue;
+    const x = [(A.b * B.a[1] - A.a[1] * B.b) / det, (A.a[0] * B.b - A.b * B.a[0]) / det];
+    if (!h.every(c => c.a[0] * x[0] + c.a[1] * x[1] <= c.b + EPS)) continue;
+    if (verts.some(v => Math.abs(v.x[0] - x[0]) < EPS && Math.abs(v.x[1] - x[1]) < EPS)) continue;
+    const clean = x.map(v => Math.abs(v - Math.round(v)) < EPS ? Math.round(v) + 0 : v);
+    verts.push({ x: clean, z: p.c[0] * clean[0] + p.c[1] * clean[1] });
+  }
+  if (!verts.length) return { feasible: false, verts };
+  // Highest z wins; among ties prefer a vertex that is already integer.
+  const isInt = v => v.x.every(Number.isInteger);
+  let best = verts[0];
+  for (const v of verts) if (v.z > best.z + EPS || (Math.abs(v.z - best.z) <= EPS && isInt(v) && !isInt(best))) best = v;
+  return { feasible: true, x: best.x, z: best.z, verts };
+}
+
+/* ---------- Branch-and-Bound ---------- */
+const MAX_NODES = 400;
+
+function branchVariable(x, rule) {
+  const frac = [0, 1].filter(j => !Number.isInteger(x[j]));
+  if (!frac.length) return -1;
+  if (rule === 'x1') return frac[0];
+  if (rule === 'x2') return frac[frac.length - 1];
+  const dist = j => Math.abs(x[j] - Math.floor(x[j]) - 0.5);
+  return frac.sort((i, j) => dist(i) - dist(j))[0];
+}
+
+/* Returns one snapshot per step, so the UI can move forwards and backwards. */
+function branchAndBound(p, opts) {
+  const useFloor = opts.floor && p.c.every(Number.isInteger);
+  const boundOf = z => useFloor ? Math.floor(z + EPS) : z;
+  const nodes = [{ id: 0, parent: null, depth: 0, children: [], edge: '', path: [],
+    bounds: { lo: [0, 0], hi: [Infinity, Infinity] }, parentZ: Infinity, status: 'open' }];
+  let open = [0], incumbent = null, explored = 0, current = null;
+  const snaps = [];
+  const save = message => snaps.push(JSON.parse(JSON.stringify(
+    { nodes: nodes.map(n => ({ ...n, bounds: undefined, parentZ: n.parentZ === Infinity ? null : n.parentZ })), open, incumbent, explored, current, message }
+  )));
+  // JSON cannot store Infinity, so bounds are kept separately (they never change).
+  const boundsById = [nodes[0].bounds];
+  save('Ready. The root node (N0) is the LP relaxation. Press Step to solve it.');
+
+  while (open.length && nodes.length < MAX_NODES) {
+    let pick = 0;
+    if (opts.strategy === 'dfs') pick = open.length - 1;
+    if (opts.strategy === 'best') open.forEach((id, i) => {
+      const a = nodes[id], b = nodes[open[pick]];
+      if (a.parentZ > b.parentZ + EPS) pick = i;
+    });
+    const n = nodes[open.splice(pick, 1)[0]];
+    const lp = solveLP(p, boundsById[n.id]);
+    n.order = ++explored; current = n.id;
+    n.feasible = lp.feasible;
+    let msg = `Step ${explored}: solve N${n.id}${n.edge ? ' (' + n.edge + ')' : ''}. `;
+    if (!lp.feasible) {
+      n.status = 'infeasible';
+      n.reason = 'The constraints contradict each other, so there is no feasible point.';
+    } else {
+      n.x = lp.x; n.z = lp.z; n.bound = boundOf(lp.z);
+      msg += `LP optimum x₁ = ${fmt(lp.x[0])}, x₂ = ${fmt(lp.x[1])}, z = ${fmt(lp.z)}. `;
+      if (incumbent && n.bound <= incumbent.z + EPS) {
+        n.status = 'bound';
+        n.reason = `Bound ${fmt(n.bound)} cannot beat the incumbent z* = ${fmt(incumbent.z)}.${lp.x.every(Number.isInteger) ? ' (The LP point is integer, but it is no better.)' : ''}`;
+      } else if (lp.x.every(Number.isInteger)) {
+        n.status = 'integer';
+        incumbent = { z: lp.z, x: lp.x, id: n.id };
+        n.reason = `Both variables are integers and z = ${fmt(lp.z)} improves on the previous best. New incumbent.`;
+      } else {
+        const j = branchVariable(lp.x, opts.rule), down = Math.floor(lp.x[j]);
+        n.status = 'branched'; n.branchVar = j;
+        const made = [['≤', down], ['≥', down + 1]].map(([op, v]) => {
+          const old = boundsById[n.id], b = { lo: old.lo.slice(), hi: old.hi.slice() };
+          if (op === '≤') b.hi[j] = Math.min(b.hi[j], v); else b.lo[j] = Math.max(b.lo[j], v);
+          const edge = `x${'₁₂'[j]} ${op} ${v}`;
+          const child = { id: nodes.length, parent: n.id, depth: n.depth + 1, children: [], edge,
+            path: [...n.path, edge], parentZ: lp.z, status: 'open' };
+          boundsById.push(b); nodes.push(child); n.children.push(child.id);
+          return child.id;
+        });
+        // Depth first takes the last entry, so push the "≥" child first to explore "≤" first.
+        if (opts.strategy === 'dfs') open.push(made[1], made[0]); else open.push(...made);
+        n.reason = `x${'₁₂'[j]} = ${fmt(lp.x[j])} is fractional. Branch into N${made[0]} (${nodes[made[0]].edge}) and N${made[1]} (${nodes[made[1]].edge}).`;
+      }
+    }
+    msg += n.reason;
+    if (!open.length) msg += incumbent ? ` No open nodes remain: z* = ${fmt(incumbent.z)} is optimal.` : ' No open nodes remain.';
+    save(msg);
+  }
+  return { snaps, boundsById, useFloor, truncated: open.length > 0 };
+}
+
+/* ---------- number formatting ---------- */
+function fraction(v) {
+  if (Number.isInteger(v)) return null;
+  for (let d = 2; d <= 200; d++) {
+    const n = Math.round(v * d);
+    if (Math.abs(v - n / d) < 1e-9) return `${n}/${d}`;
+  }
+  return null;
+}
+function fmt(v) { return Number.isInteger(v) ? String(v) : v.toFixed(3); }
+function exact(v) { const f = fraction(v); return f ? `${f} ≈ ${fmt(v)}` : fmt(v); }
+</script>
+
+<script>
+const $ = id => document.getElementById(id);
+const FIELDS = ['c1', 'c2', 'a11', 'a12', 'b1', 'a21', 'a22', 'b2'];
+const DEFAULTS = [8, 11, 5, 7, 40, 4, 2, 24];
+let problem, run, at = 0, selected = 0, timer = null;
+
+function readProblem() {
+  const v = FIELDS.map(id => $(id).value.trim() === '' ? NaN : Number($(id).value));
+  const [c1, c2, a11, a12, b1, a21, a22, b2] = v;
+  if (v.some(n => !Number.isFinite(n) || Math.abs(n) > 1000)) throw Error('Enter a number between -1000 and 1000 in every box.');
+  if ([a11, a12, a21, a22, b1, b2].some(n => n < 0)) throw Error('Constraint coefficients and right-hand sides must be 0 or more.');
+  if ([[a11, a21], [a12, a22]].some(col => Math.max(...col) < 0.1)) throw Error('Each variable needs a coefficient of at least 0.1 in some constraint, so the region stays bounded.');
+  return { c: [c1, c2], cons: [{ a: [a11, a12], b: b1 }, { a: [a21, a22], b: b2 }] };
+}
+
+const term = (a, b) => `${a}<i>x</i><sub>1</sub> ${b < 0 ? '−' : '+'} ${Math.abs(b)}<i>x</i><sub>2</sub>`;
+
+function rebuild() {
+  stop();
+  run = branchAndBound(problem, { strategy: $('strategy').value, rule: $('rule').value, floor: $('floor').checked });
+  at = 0; selected = 0;
+  const intObj = problem.c.every(Number.isInteger);
+  $('floor').disabled = !intObj;
+  $('formulation').innerHTML = `Maximize <i>z</i> = ${term(...problem.c)}<br>Subject to<br>` +
+    problem.cons.map(c => `&emsp;${term(...c.a)} ≤ ${c.b}<br>`).join('') +
+    `&emsp;<i>x</i><sub>1</sub>, <i>x</i><sub>2</sub> ≥ 0 and integer`;
+  const root = solveLP(problem, run.boundsById[0]);
+  $('relax').innerHTML = `<p class="math">x₁ = ${exact(root.x[0])}<br>x₂ = ${exact(root.x[1])}<br>z<sub>LP</sub> = ${exact(root.z)}</p>
+    <p>${root.x.every(Number.isInteger) ? 'This solution is already integer, so no branching is needed.' : 'This is not integer, but z<sub>LP</sub> is an upper bound on every integer solution.'}</p>
+    ${vertexTable(root)}`;
+  render();
+}
+
+function vertexTable(lp) {
+  return `<div class="scroll"><table><thead><tr><th>Corner point x₁</th><th>x₂</th><th>z</th></tr></thead><tbody>` +
+    lp.verts.slice().sort((a, b) => b.z - a.z).map(v =>
+      `<tr class="${v.x === lp.x ? 'hl' : ''}"><td>${exact(v.x[0])}</td><td>${exact(v.x[1])}</td><td>${exact(v.z)}</td></tr>`).join('') +
+    `</tbody></table></div>`;
+}
+
+const STATUS = { open: 'Open', branched: 'Branched', integer: 'Integer', bound: 'Pruned: bound', infeasible: 'Pruned: infeasible' };
+const FILL = { open: 'open', branched: 'branch', integer: 'int', bound: 'bound', infeasible: 'inf' };
+
+function drawTree(s) {
+  const W = 142, H = 76, GX = 14, GY = 56, pos = [];
+  let leaf = 0;
+  (function place(id) {
+    const n = s.nodes[id];
+    n.children.forEach(place);
+    const x = n.children.length ? (pos[n.children[0]].x + pos[n.children[1]].x) / 2 : leaf++ * (W + GX);
+    pos[id] = { x, y: n.depth * (H + GY) };
+  })(0);
+  const width = leaf * (W + GX) - GX + 20, height = Math.max(...pos.map(p => p.y)) + H + 20;
+  const final = at === run.snaps.length - 1 && !run.truncated;
+  let edges = '', boxes = '';
+  s.nodes.forEach(n => {
+    const p = pos[n.id], x = p.x + 10, y = p.y + 10;
+    if (n.parent !== null) {
+      const q = pos[n.parent], px = q.x + 10 + W / 2, py = q.y + 10 + H, cx = x + W / 2;
+      edges += `<path class="edge" d="M${px} ${py}L${cx} ${y}"/><text class="elabel" x="${(px + cx) / 2}" y="${(py + y) / 2 + 4}">${n.edge}</text>`;
+    }
+    const best = final && s.incumbent && s.incumbent.id === n.id;
+    const lines = n.status === 'open' ? ['waiting to be solved']
+      : n.feasible ? [`(${fmt(n.x[0])}, ${fmt(n.x[1])})`, `z = ${fmt(n.z)}`] : ['no feasible point'];
+    const title = `N${n.id}${n.order ? ' · step ' + n.order : ''}`;
+    const tag = best ? '★ Optimal' : STATUS[n.status];
+    boxes += `<g class="node${n.id === selected ? ' sel' : ''}${best ? ' best' : ''}" data-id="${n.id}" tabindex="0" role="button" aria-label="${title}, ${tag}">
+      <rect x="${x}" y="${y}" width="${W}" height="${H}" rx="8" style="fill:var(--${FILL[n.status]})"/>
+      <text x="${x + W / 2}" y="${y + 16}" style="font-weight:700">${title}</text>
+      ${lines.map((t, i) => `<text x="${x + W / 2}" y="${y + 33 + i * 16}">${t}</text>`).join('')}
+      <text x="${x + W / 2}" y="${y + 68}" style="font-weight:600">${tag}</text></g>`;
+  });
+  const svg = $('tree');
+  svg.setAttribute('width', width); svg.setAttribute('height', height);
+  svg.innerHTML = edges + boxes;
+}
+
+function drawInspector(s) {
+  const n = s.nodes[selected], lp = n.status === 'open' ? null : solveLP(problem, run.boundsById[n.id]);
+  let html = `<p><b>Node N${n.id}</b> · depth ${n.depth} · ${STATUS[n.status]}${n.parent !== null ? ` · parent N${n.parent}` : ' · root'}</p>
+    <p><b>Added branching constraints:</b> ${n.path.length ? n.path.join(', ') : 'none'}</p>`;
+  if (!lp) html += `<p>Not solved yet.${n.parentZ !== null ? ` Inherited upper bound from its parent: ${fmt(n.parentZ)}.` : ''}</p>`;
+  else {
+    if (lp.feasible) {
+      const tight = halfPlanes(problem, run.boundsById[n.id]).filter(c => Math.abs(c.a[0] * lp.x[0] + c.a[1] * lp.x[1] - c.b) < 1e-6).map(c => c.label);
+      html += `<p class="math">x₁ = ${exact(lp.x[0])}, x₂ = ${exact(lp.x[1])}<br>z = ${exact(lp.z)}${run.useFloor ? `, rounded bound ${n.bound}` : ''}</p>
+        <p><b>Active constraints:</b> ${tight.join(', ')}</p>`;
+    }
+    html += `<p><b>Decision:</b> ${n.reason}</p>${lp.feasible ? '<h3>Corner points of this node</h3>' + vertexTable(lp) : ''}`;
+  }
+  $('inspector').innerHTML = html;
+  drawGraph(n, lp);
+}
+
+function drawGraph(n, lp) {
+  const root = solveLP(problem, run.boundsById[0]);
+  const mx = Math.max(1, ...root.verts.map(v => v.x[0])) * 1.12, my = Math.max(1, ...root.verts.map(v => v.x[1])) * 1.12;
+  const X = v => 40 + v / mx * 405, Y = v => 385 - v / my * 370;
+  const poly = (verts, style) => {
+    const cx = verts.reduce((t, v) => t + v.x[0], 0) / verts.length, cy = verts.reduce((t, v) => t + v.x[1], 0) / verts.length;
+    const pts = verts.slice().sort((a, b) => Math.atan2((a.x[1] - cy) / my, (a.x[0] - cx) / mx) - Math.atan2((b.x[1] - cy) / my, (b.x[0] - cx) / mx));
+    return `<polygon points="${pts.map(v => X(v.x[0]) + ',' + Y(v.x[1])).join(' ')}" style="${style}" stroke-linejoin="round"/>`;
+  };
+  const tick = m => { const raw = m / 8, p = 10 ** Math.floor(Math.log10(raw)); return Math.max(1, [1, 2, 5, 10].find(k => k * p >= raw) * p); };
+  let g = '<defs><clipPath id="clip"><rect x="40" y="15" width="405" height="370"/></clipPath></defs>';
+  for (let v = 0; v <= mx; v += tick(mx)) g += `<path d="M${X(v)} 15V385" stroke="#e8ebef"/><text x="${X(v)}" y="401" font-size="11" text-anchor="middle">${v}</text>`;
+  for (let v = 0; v <= my; v += tick(my)) g += `<path d="M40 ${Y(v)}H445" stroke="#e8ebef"/><text x="33" y="${Y(v) + 4}" font-size="11" text-anchor="end">${v}</text>`;
+  g += '<path d="M40 15V385H445" fill="none" stroke="#333"/><text x="445" y="416" font-size="12" text-anchor="end">x₁</text><text x="8" y="14" font-size="12">x₂</text>';
+  g += poly(root.verts, 'fill:none;stroke:#a7b0bc;stroke-width:1.5');
+  const shown = lp || null;
+  if (shown && shown.feasible) g += poly(shown.verts, 'fill:#2557c733;stroke:#2557c7;stroke-width:2');
+  if (mx <= 60 && my <= 60) for (let i = 0; i <= mx; i++) for (let j = 0; j <= my; j++)
+    if (problem.cons.every(c => c.a[0] * i + c.a[1] * j <= c.b + EPS)) g += `<circle cx="${X(i)}" cy="${Y(j)}" r="2.5" fill="#444"/>`;
+  if (shown && shown.feasible) {
+    const [c1, c2] = problem.c, z = shown.z;
+    if (c1 || c2) {
+      const line = c2 ? `M${X(0)} ${Y(z / c2)}L${X(mx)} ${Y((z - c1 * mx) / c2)}` : `M${X(z / c1)} 15V385`;
+      g += `<path d="${line}" stroke="#c2410c" stroke-width="1.5" stroke-dasharray="6 4" clip-path="url(#clip)"/>`;
+    }
+    const px = X(shown.x[0]), py = Y(shown.x[1]);
+    g += `<circle cx="${px}" cy="${py}" r="6" fill="#c2410c" stroke="#fff" stroke-width="2"/>
+      <text x="${Math.min(px + 8, 350)}" y="${Math.max(py - 10, 26)}" font-size="12" font-weight="700">(${fmt(shown.x[0])}, ${fmt(shown.x[1])})</text>`;
+  } else {
+    g += `<text x="242" y="40" font-size="13" text-anchor="middle">${shown ? 'This node is infeasible' : 'Node not solved yet'}</text>`;
+  }
+  $('graph').innerHTML = g;
+}
+
+function render() {
+  const s = run.snaps[at], last = run.snaps.length - 1, done = at === last;
+  if (selected >= s.nodes.length) selected = s.current || 0;
+  $('message').textContent = s.message + (done && run.truncated ? ` Stopped at the ${MAX_NODES}-node safety limit; the incumbent may not be optimal.` : '');
+  $('counter').textContent = `Step ${at} of ${last}`;
+  $('back').disabled = at === 0; $('step').disabled = $('end').disabled = $('play').disabled = done;
+  const openZ = s.open.map(id => s.nodes[id].parentZ === null ? solveLP(problem, run.boundsById[0]).z : s.nodes[id].parentZ);
+  const ub = Math.max(...openZ, s.incumbent ? s.incumbent.z : -Infinity);
+  const stat = (k, v) => `<div class="stat">${k}<b>${v}</b></div>`;
+  $('stats').innerHTML = stat('Incumbent (lower bound)', s.incumbent ? 'z* = ' + fmt(s.incumbent.z) : 'none yet') +
+    stat('Upper bound', Number.isFinite(ub) ? fmt(ub) : '—') + stat('Nodes explored', s.explored) + stat('Open nodes', s.open.length);
+  drawTree(s);
+  drawInspector(s);
+  const count = k => s.nodes.filter(n => n.status === k).length;
+  $('results').classList.toggle('done', done && !run.truncated);
+  $('final').innerHTML = done && !run.truncated && s.incumbent ?
+    `<p class="math"><b>Optimal solution:</b> x₁ = ${s.incumbent.x[0]}, x₂ = ${s.incumbent.x[1]}<br><b>Optimal objective value:</b> z* = ${fmt(s.incumbent.z)}<br><b>Explored nodes:</b> ${s.explored}</p>
+     <p>Found at node N${s.incumbent.id}. Branched: ${count('branched')} · integer: ${count('integer')} · pruned by bound: ${count('bound')} · infeasible: ${count('infeasible')}.</p>
+     <p>Integrality gap: ${fmt(solveLP(problem, run.boundsById[0]).z - s.incumbent.z)}</p>`
+    : '<p class="mute">Results appear when the search finishes. Press Step or Run to end.</p>';
+  $('log').innerHTML = s.nodes.filter(n => n.order && n.order <= s.explored).sort((a, b) => a.order - b.order).map(n =>
+    `<tr data-id="${n.id}" tabindex="0"><td>${n.order}</td><td>N${n.id}</td><td>${n.feasible ? fmt(n.x[0]) : '—'}</td><td>${n.feasible ? fmt(n.x[1]) : '—'}</td><td>${n.feasible ? fmt(n.z) : '—'}</td><td>${STATUS[n.status]}</td></tr>`).join('') ||
+    '<tr><td colspan="6" class="mute">Nothing explored yet.</td></tr>';
+}
+
+function go(i) {
+  at = Math.max(0, Math.min(i, run.snaps.length - 1));
+  selected = run.snaps[at].current ?? 0;
+  render();
+  const el = document.querySelector(`.node[data-id="${selected}"] rect`), box = $('treeBox');
+  if (el) box.scrollLeft = +el.getAttribute('x') - box.clientWidth / 2 + 71;
+}
+function stop() { clearInterval(timer); timer = null; $('play').textContent = 'Auto-play'; }
+
+$('step').onclick = () => { stop(); go(at + 1); };
+$('back').onclick = () => { stop(); go(at - 1); };
+$('reset').onclick = () => { stop(); go(0); };
+$('end').onclick = () => { stop(); go(run.snaps.length - 1); };
+$('play').onclick = () => {
+  if (timer) return stop();
+  $('play').textContent = 'Pause';
+  timer = setInterval(() => { go(at + 1); if (at === run.snaps.length - 1) stop(); }, 1100);
+};
+['strategy', 'rule', 'floor'].forEach(id => $(id).onchange = rebuild);
+function pickNode(e) {
+  const t = e.target.closest('[data-id]');
+  if (!t || (e.type === 'keydown' && e.key !== 'Enter' && e.key !== ' ')) return;
+  e.preventDefault();
+  selected = +t.dataset.id; render();
+  if (e.type === 'keydown') document.querySelector(`#${e.currentTarget.id} [data-id="${selected}"]`)?.focus();
+}
+['tree', 'log'].forEach(id => { $(id).addEventListener('click', pickNode); $(id).addEventListener('keydown', pickNode); });
+$('apply').onclick = () => {
+  try { problem = readProblem(); $('error').textContent = ''; rebuild(); }
+  catch (e) { $('error').textContent = e.message; }
+};
+$('restore').onclick = () => { FIELDS.forEach((id, i) => $(id).value = DEFAULTS[i]); $('apply').click(); };
+$('restore').click();
+</script>
+</body>
+</html>
