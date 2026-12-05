@@ -7,7 +7,7 @@ Interactive demonstration of Branch-and-Bound for a two-variable integer program
           4x1 + 2x2 <= 24
           x1, x2 >= 0, integer
 
-**Live app:** https://YOUR-USERNAME.github.io/branch-and-bound/
+**Live app:** https://joshuarpoulin-blip.github.io/HW7-BRANCH_AND_BOUND-JOSH-POULIN/
 
 ## Results (best bound first, most fractional)
 
